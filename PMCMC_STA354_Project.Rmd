@@ -1,0 +1,444 @@
+---
+title: "Particle Markov Chain Monte Carlo (PMCMC) for Bayesian Inference"
+author:
+  - "Course: Statistical Computing (STA354)"
+  - "Matric Number: 24/56EG154"
+  - "Matric Number: 22/56EG076"
+date: "`r format(Sys.Date(), '%B %d, %Y')`"
+output:
+  word_document:
+    toc: true
+    number_sections: true
+---
+
+```{r setup, echo=TRUE, message=FALSE, warning=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  message = FALSE,
+  warning = FALSE,
+  fig.width = 7,
+  fig.height = 5
+)
+```
+
+# Student Information
+
+- Course: Statistical Computing (STA354)
+- Matric Number: 24/56EG154
+- Matric Number: 22/56EG076
+
+# Introduction
+
+Bayesian inference provides a principled framework for combining prior knowledge about unknown parameters with information from observed data. For a parameter vector $\theta$ and data $y$, Bayesian updating is based on:
+
+$$
+p(\theta \mid y) \propto p(y \mid \theta) p(\theta).
+$$
+
+In many modern statistical problems, especially in time series and dynamical systems, data are linked to latent (unobserved) states. These latent variable models are often represented as state-space models. A central challenge is that the likelihood $p(y \mid \theta)$ is analytically intractable because it requires integrating over all latent states.
+
+Particle Markov Chain Monte Carlo (PMCMC) addresses this challenge by combining Sequential Monte Carlo (particle filtering) with MCMC. The particle filter provides an unbiased estimate of the intractable likelihood, and this estimate is embedded inside a Metropolis-Hastings (MH) algorithm. PMCMC is therefore particularly useful for Bayesian inference in sequential models where direct likelihood evaluation is not feasible.
+
+# Objectives
+
+The objectives of this project are:
+
+1. Implement a PMCMC algorithm for Bayesian inference in a latent state-space model.
+2. Combine particle filtering with MCMC through a Particle Marginal Metropolis-Hastings (PMMH) sampler.
+3. Estimate the posterior distribution of model parameters.
+4. Analyze algorithm performance using acceptance rate and MCMC diagnostics.
+
+# Methodology
+
+## 3.1 Model Specification
+
+We use a Gaussian local-level state-space model:
+
+Latent state equation:
+
+$$
+x_t = x_{t-1} + \epsilon_t, \quad \epsilon_t \sim \mathcal{N}(0, \sigma_{\text{state}}^2)
+$$
+
+Observation equation:
+
+$$
+y_t \sim \mathcal{N}(x_t, \sigma_{\text{obs}}^2).
+$$
+
+Definitions:
+
+- $y_t$: observed data at time $t$.
+- $x_t$: latent (unobserved) state at time $t$.
+- $\theta = (\log \sigma_{\text{state}}, \log \sigma_{\text{obs}})$: parameter vector on log scale for positivity.
+
+The Bayesian target is:
+
+$$
+p(\theta \mid y_{1:T}) \propto p(y_{1:T} \mid \theta) p(\theta),
+$$
+
+where $p(y_{1:T} \mid \theta)$ is intractable and approximated with a particle filter.
+
+## 3.2 Particle Filter (Sequential Monte Carlo)
+
+For a fixed parameter value $\theta$, we approximate filtering distributions and the likelihood sequentially.
+
+1. Initialization of particles:
+Sample particles from an initial state distribution centered at known $x_0$:
+
+$$
+x_1^{(i)} = x_0 + \eta_1^{(i)}, \quad \eta_1^{(i)} \sim \mathcal{N}(0, \sigma_{\text{state}}^2), \quad i=1,\dots,N.
+$$
+
+2. Propagation step:
+For $t \ge 2$, propagate each particle according to state dynamics:
+
+$$
+x_t^{(i)} = x_{t-1}^{(a_i)} + \eta_t^{(i)}, \quad \eta_t^{(i)} \sim \mathcal{N}(0, \sigma_{\text{state}}^2),
+$$
+
+where $a_i$ denotes the selected ancestor index after resampling.
+
+3. Weighting step:
+Assign importance weights using the observation density:
+
+$$
+w_t^{(i)} \propto p(y_t \mid x_t^{(i)}, \theta) = \mathcal{N}(y_t; x_t^{(i)}, \sigma_{\text{obs}}^2).
+$$
+
+4. Resampling step:
+Compute effective sample size (ESS),
+
+$$
+\text{ESS}_t = \frac{1}{\sum_{i=1}^N (\tilde{w}_t^{(i)})^2},
+$$
+
+and resample when ESS is below a threshold (e.g., $0.5N$) to avoid particle degeneracy.
+
+The particle filter also yields an unbiased estimate of the likelihood $\hat{p}(y_{1:T} \mid \theta)$.
+
+## 3.3 PMCMC Algorithm (Particle Marginal Metropolis-Hastings)
+
+PMMH replaces the exact likelihood in MH with the particle filter estimate.
+
+Given current parameter $\theta$ and proposal $\theta'$:
+
+1. Propose $\theta' \sim q(\theta' \mid \theta)$.
+2. Estimate $\hat{p}(y_{1:T} \mid \theta')$ using a particle filter.
+3. Accept with probability:
+
+$$
+\alpha = \min\left(1,
+\frac{\hat{p}(y_{1:T} \mid \theta') p(\theta') q(\theta \mid \theta')}
+{\hat{p}(y_{1:T} \mid \theta) p(\theta) q(\theta' \mid \theta)}
+\right).
+$$
+
+With a symmetric random-walk proposal, the $q$ terms cancel.
+
+## 3.4 Key Insight
+
+The core theoretical insight of PMCMC is that even though the likelihood is stochastic, PMMH still targets the exact posterior distribution when the likelihood estimator is unbiased and non-negative. This is why PMCMC is an exact-approximate method: approximate in computation, exact in stationary distribution.
+
+# R Codes
+
+## 4.1 Reproducibility and Data Simulation
+
+```{r simulate-data, echo=TRUE}
+set.seed(354)
+
+simulate_data <- function(T = 120, sigma_state = 0.4, sigma_obs = 1.0, x0 = 0) {
+  # Simulate latent states and observations from a local-level model.
+  x <- numeric(T)
+  y <- numeric(T)
+
+  x[1] <- x0 + rnorm(1, mean = 0, sd = sigma_state)
+  y[1] <- rnorm(1, mean = x[1], sd = sigma_obs)
+
+  if (T >= 2) {
+    for (t in 2:T) {
+      x[t] <- x[t - 1] + rnorm(1, mean = 0, sd = sigma_state)
+      y[t] <- rnorm(1, mean = x[t], sd = sigma_obs)
+    }
+  }
+
+  list(
+    y = y,
+    x_true = x,
+    true_params = c(sigma_state = sigma_state, sigma_obs = sigma_obs)
+  )
+}
+
+sim <- simulate_data(T = 120, sigma_state = 0.4, sigma_obs = 1.0, x0 = 0)
+str(sim)
+```
+
+## 4.2 Particle Filter Function
+
+```{r particle-filter, echo=TRUE}
+particle_filter <- function(theta, data, N_particles = 200, x0 = 0, resample_threshold = 0.5) {
+  # theta is on log scale to enforce positive standard deviations.
+  sigma_state <- exp(theta[1])
+  sigma_obs <- exp(theta[2])
+
+  T_len <- length(data)
+  particles <- rep(x0, N_particles)
+  weights <- rep(1 / N_particles, N_particles)
+  ess_store <- numeric(T_len)
+  loglik_hat <- 0
+
+  for (t in 1:T_len) {
+    # Resample adaptively before propagation when particle degeneracy is severe.
+    ess_prev <- 1 / sum(weights^2)
+    if (ess_prev < resample_threshold * N_particles) {
+      idx <- sample.int(N_particles, size = N_particles, replace = TRUE, prob = weights)
+      particles <- particles[idx]
+      weights <- rep(1 / N_particles, N_particles)
+    }
+
+    # Propagation under state dynamics.
+    particles <- particles + rnorm(N_particles, mean = 0, sd = sigma_state)
+
+    # Weighting with the observation model.
+    log_w <- dnorm(data[t], mean = particles, sd = sigma_obs, log = TRUE)
+    max_log_w <- max(log_w)
+    w_unnormalized <- exp(log_w - max_log_w)
+
+    # Incremental log-likelihood estimate using a numerically stable identity.
+    loglik_hat <- loglik_hat + max_log_w + log(mean(w_unnormalized))
+
+    weights <- w_unnormalized / sum(w_unnormalized)
+    ess_store[t] <- 1 / sum(weights^2)
+  }
+
+  list(
+    loglik_est = loglik_hat,
+    ess = ess_store,
+    sigma_state = sigma_state,
+    sigma_obs = sigma_obs
+  )
+}
+
+# Quick check of particle filter output at true parameters.
+pf_check <- particle_filter(
+  theta = log(c(sim$true_params["sigma_state"], sim$true_params["sigma_obs"])),
+  data = sim$y,
+  N_particles = 200
+)
+
+pf_check$loglik_est
+summary(pf_check$ess)
+```
+
+## 4.3 PMCMC Sampler (PMMH)
+
+```{r pmcmc-sampler, echo=TRUE}
+pmcmc_sampler <- function(init_theta,
+                          iterations,
+                          data,
+                          N_particles = 200,
+                          proposal_sd = c(0.07, 0.07),
+                          prior_mean = c(0, 0),
+                          prior_sd = c(1, 1),
+                          x0 = 0) {
+  # Storage objects.
+  samples <- matrix(NA_real_, nrow = iterations, ncol = length(init_theta))
+  colnames(samples) <- c("log_sigma_state", "log_sigma_obs")
+  accepted <- logical(iterations)
+  loglik_trace <- numeric(iterations)
+
+  # Initialize chain.
+  current_theta <- init_theta
+  current_pf <- particle_filter(theta = current_theta, data = data, N_particles = N_particles, x0 = x0)
+  current_logprior <- sum(dnorm(current_theta, mean = prior_mean, sd = prior_sd, log = TRUE))
+  current_logpost <- current_pf$loglik_est + current_logprior
+
+  samples[1, ] <- current_theta
+  loglik_trace[1] <- current_pf$loglik_est
+
+  for (iter in 2:iterations) {
+    # Random-walk proposal on log scale.
+    proposal_theta <- current_theta + rnorm(length(init_theta), mean = 0, sd = proposal_sd)
+
+    proposal_pf <- particle_filter(theta = proposal_theta, data = data, N_particles = N_particles, x0 = x0)
+    proposal_logprior <- sum(dnorm(proposal_theta, mean = prior_mean, sd = prior_sd, log = TRUE))
+    proposal_logpost <- proposal_pf$loglik_est + proposal_logprior
+
+    # Symmetric proposal => proposal density terms cancel.
+    log_alpha <- proposal_logpost - current_logpost
+
+    if (log(runif(1)) < log_alpha) {
+      current_theta <- proposal_theta
+      current_pf <- proposal_pf
+      current_logpost <- proposal_logpost
+      accepted[iter] <- TRUE
+    }
+
+    samples[iter, ] <- current_theta
+    loglik_trace[iter] <- current_pf$loglik_est
+  }
+
+  list(
+    samples = samples,
+    accepted = accepted,
+    acceptance_rate = mean(accepted[-1]),
+    loglik_trace = loglik_trace,
+    N_particles = N_particles
+  )
+}
+```
+
+## 4.4 Run PMCMC Chains
+
+```{r run-chains, echo=TRUE}
+iterations <- 4000
+burn_in <- 1000
+init_theta <- log(c(0.7, 0.7))
+
+# Chain with fewer particles (noisier likelihood estimate).
+chain_150 <- pmcmc_sampler(
+  init_theta = init_theta,
+  iterations = iterations,
+  data = sim$y,
+  N_particles = 150,
+  proposal_sd = c(0.08, 0.08)
+)
+
+# Chain with more particles (less noisy likelihood estimate).
+chain_600 <- pmcmc_sampler(
+  init_theta = init_theta,
+  iterations = iterations,
+  data = sim$y,
+  N_particles = 600,
+  proposal_sd = c(0.06, 0.06)
+)
+
+chain_150$acceptance_rate
+chain_600$acceptance_rate
+```
+
+# Data Analysis and Interpretation
+
+## 5.1 Posterior Samples and Summary Statistics
+
+```{r posterior-summary, echo=TRUE}
+post_150 <- exp(chain_150$samples[(burn_in + 1):iterations, , drop = FALSE])
+post_600 <- exp(chain_600$samples[(burn_in + 1):iterations, , drop = FALSE])
+
+summary_table <- rbind(
+  true_value = sim$true_params,
+  mean_N150 = colMeans(post_150),
+  mean_N600 = colMeans(post_600),
+  median_N150 = apply(post_150, 2, median),
+  median_N600 = apply(post_600, 2, median)
+)
+
+round(summary_table, 4)
+```
+
+Interpretation: Posterior means and medians should be near the true simulation values ($\sigma_{\text{state}} = 0.4$, $\sigma_{\text{obs}} = 1.0$), allowing for Monte Carlo error and finite chain length.
+
+## 5.2 Trace Plots
+
+```{r trace-plots, echo=TRUE}
+par(mfrow = c(2, 2), mar = c(3, 3, 2, 1))
+
+plot(exp(chain_600$samples[, 1]), type = "l", col = "steelblue",
+     xlab = "Iteration", ylab = expression(sigma[state]),
+     main = "Trace: sigma_state (N = 600)")
+abline(h = sim$true_params["sigma_state"], col = "red", lty = 2)
+
+plot(exp(chain_600$samples[, 2]), type = "l", col = "darkgreen",
+     xlab = "Iteration", ylab = expression(sigma[obs]),
+     main = "Trace: sigma_obs (N = 600)")
+abline(h = sim$true_params["sigma_obs"], col = "red", lty = 2)
+
+plot(exp(chain_150$samples[, 1]), type = "l", col = "steelblue",
+     xlab = "Iteration", ylab = expression(sigma[state]),
+     main = "Trace: sigma_state (N = 150)")
+abline(h = sim$true_params["sigma_state"], col = "red", lty = 2)
+
+plot(exp(chain_150$samples[, 2]), type = "l", col = "darkgreen",
+     xlab = "Iteration", ylab = expression(sigma[obs]),
+     main = "Trace: sigma_obs (N = 150)")
+abline(h = sim$true_params["sigma_obs"], col = "red", lty = 2)
+```
+
+Interpretation: Stable traces without strong trends indicate convergence to a stationary region. The chain with more particles often exhibits smoother movement because the likelihood estimate is less noisy.
+
+## 5.3 Histograms (Posterior Marginals)
+
+```{r histograms, echo=TRUE}
+par(mfrow = c(2, 2), mar = c(3, 3, 2, 1))
+
+hist(post_600[, 1], breaks = 35, col = "lightblue", border = "white",
+     main = "Posterior of sigma_state (N = 600)", xlab = expression(sigma[state]))
+abline(v = sim$true_params["sigma_state"], col = "red", lty = 2, lwd = 2)
+
+hist(post_600[, 2], breaks = 35, col = "palegreen3", border = "white",
+     main = "Posterior of sigma_obs (N = 600)", xlab = expression(sigma[obs]))
+abline(v = sim$true_params["sigma_obs"], col = "red", lty = 2, lwd = 2)
+
+hist(post_150[, 1], breaks = 35, col = "lightblue", border = "white",
+     main = "Posterior of sigma_state (N = 150)", xlab = expression(sigma[state]))
+abline(v = sim$true_params["sigma_state"], col = "red", lty = 2, lwd = 2)
+
+hist(post_150[, 2], breaks = 35, col = "palegreen3", border = "white",
+     main = "Posterior of sigma_obs (N = 150)", xlab = expression(sigma[obs]))
+abline(v = sim$true_params["sigma_obs"], col = "red", lty = 2, lwd = 2)
+```
+
+Interpretation: Posterior mass centered around true values supports correct implementation. Wider histograms for smaller particle count are expected due to greater Monte Carlo noise.
+
+## 5.4 Autocorrelation and Acceptance Rate
+
+```{r acf-and-acceptance, echo=TRUE}
+par(mfrow = c(2, 2), mar = c(3, 3, 2, 1))
+
+acf(post_600[, 1], main = "ACF: sigma_state (N = 600)")
+acf(post_600[, 2], main = "ACF: sigma_obs (N = 600)")
+acf(post_150[, 1], main = "ACF: sigma_state (N = 150)")
+acf(post_150[, 2], main = "ACF: sigma_obs (N = 150)")
+
+acceptance_comparison <- data.frame(
+  N_particles = c(150, 600),
+  acceptance_rate = c(chain_150$acceptance_rate, chain_600$acceptance_rate)
+)
+
+acceptance_comparison
+```
+
+Interpretation:
+
+- A moderate acceptance rate (commonly around 15% to 40% in random-walk MH contexts) typically indicates reasonable tuning.
+- Increasing particle count reduces variance in $\log \hat{p}(y \mid \theta)$, which can improve mixing and stabilize acceptance decisions.
+- Very small particle counts can produce noisy likelihood estimates and sticky chains; very large counts improve stability but increase computational cost.
+
+## 5.5 Overall Performance Discussion
+
+The PMCMC output should align with model intuition: since data were generated from known parameter values, posterior summaries are expected near those values. Diagnostic plots provide practical evidence of convergence behavior. The comparison between $N = 150$ and $N = 600$ illustrates the standard PMCMC trade-off:
+
+- More particles: better likelihood accuracy and often cleaner chain behavior.
+- Fewer particles: cheaper per iteration but potentially poorer MCMC efficiency.
+
+# Conclusions
+
+This project implemented Particle Marginal Metropolis-Hastings for Bayesian inference in a latent Gaussian state-space model. The implementation combined a bootstrap particle filter with Metropolis-Hastings updates and produced posterior samples for variance parameters.
+
+Main findings:
+
+1. PMCMC enables valid Bayesian inference when exact likelihood evaluation is intractable.
+2. Posterior estimates were consistent with true data-generating parameter values.
+3. MCMC diagnostics (trace plots, histograms, autocorrelation) provided evidence of convergence and mixing quality.
+4. Particle count strongly influences practical efficiency: increasing particles improves likelihood precision but raises computational cost.
+
+A key strength of PMCMC is theoretical correctness under unbiased likelihood estimation. A practical limitation is computational demand, especially for long time series or high-dimensional latent states.
+
+# References
+
+Andrieu, C., Doucet, A., and Holenstein, R. (2010). Particle Markov chain Monte Carlo methods. *Journal of the Royal Statistical Society: Series B (Statistical Methodology)*, 72(3), 269-342.
+
+Gelman, A., Carlin, J. B., Stern, H. S., Dunson, D. B., Vehtari, A., and Rubin, D. B. (2013). *Bayesian Data Analysis* (3rd ed.). Chapman and Hall/CRC.
+
+Robert, C. P., and Casella, G. (2004). *Monte Carlo Statistical Methods* (2nd ed.). Springer.
